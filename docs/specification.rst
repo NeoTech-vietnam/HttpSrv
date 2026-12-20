@@ -31,7 +31,7 @@ Specification of HttpSrv
      - Initial specification of the manifest-selected implementation.
    * - 2026-12-20
      - 1.1
-     - External network endpoints ``GET``, ``POST`` and ``DELETE /api/network`` (``NEOCAM-SWS-HttpSrv-004`` to ``-006``), allocated from ``SRS_NeoCam_00003``, ``-00005``, ``-00006``, ``-00007`` and ``-00009`` in ``NEOCAM-SRS-ExternalNetwork``. The handler table grows from the SDK default of 8 to 10 entries. Each new or changed function, type and setting carries a ``TRACE[...]`` comment with its requirement IDs, and each test case has an ID.
+     - External network endpoints ``GET``, ``POST`` and ``DELETE /api/network`` (``NEOCAM-SWS-HttpSrv-004`` to ``-006``), allocated from ``SRS_NeoCam_00003``, ``-00005``, ``-00006``, ``-00007``, ``-00009`` and ``-00010`` in ``NEOCAM-SRS-ExternalNetwork``. The handler table grows from the SDK default of 8 to 10 entries. Each new or changed function, type and setting carries a ``TRACE[...]`` comment with its requirement IDs, and each test case has an ID.
 
 .. contents:: Contents
    :local:
@@ -121,7 +121,7 @@ HttpSrv owns ESP-IDF HTTP transport for NeoCam. It attaches application callback
      - `test/test_http_srv.c <https://github.com/NeoTech-vietnam/HttpSrv/blob/5d9ac85f3f06d28d01d9f1a64ffc3b30c0f18144/test/test_http_srv.c>`__
 
    * - ``NEOCAM-SWS-HttpSrv-004``
-     - Serve the external network status and accept join and forget commands through the application ports. Allocated from ``SRS_NeoCam_00003``, ``-00005``, ``-00006``.
+     - Serve the external network status and accept join and forget commands through the application ports, and answer with an error when the application could not store or apply a join. Allocated from ``SRS_NeoCam_00003``, ``-00005``, ``-00006``, ``-00010``.
      - :ref:`External network commands <sws-httpsrv-network>`
      - ``test/test_http_srv.c``, cases ``TC_HttpSrv_NET_001`` to ``-005`` and ``-007`` to ``-009``
    * - ``NEOCAM-SWS-HttpSrv-005``
