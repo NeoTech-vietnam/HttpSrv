@@ -15,6 +15,14 @@
 
 #define PAGE_CAPACITY 6144U
 #define PROFILE_REQUEST_CAPACITY 128U
+/** @brief   TRACE[NEOCAM-SWS-HttpSrv-004], TRACE[SRS_NeoCam_00003]
+ *  @details Limits of a join command. The body limit leaves room for a 32-byte network
+ *           name sent as 32 six-character escapes next to a 63-character passphrase. The
+ *           name and passphrase capacities are their longest length plus the terminator.
+ */
+#define NETWORK_REQUEST_CAPACITY 384U
+#define NETWORK_SSID_CAPACITY 33U
+#define NETWORK_PASSWORD_CAPACITY 64U
 
 typedef struct {
     boolean active;
@@ -96,6 +104,13 @@ static esp_err_t unavailable(httpd_req_t *req, const char *message)
     return httpd_resp_send_custom_err(req, "503 Service Unavailable", message);
 }
 
+/** @brief   TRACE[NEOCAM-SWS-HttpSrv-004], TRACE[SRS_NeoCam_00005]
+ *  @details Changed for the external network: kind 3 answers with the network status text
+ *           of the application. Kinds 0 to 2 (page, metrics, profile) are unchanged.
+ *  @param[in] req  Request to answer.
+ *  @param[in] kind 0 page, 1 metrics, 2 profile, 3 external network status.
+ *  @return  ESP_OK when the response was sent.
+ */
 static esp_err_t text_response(httpd_req_t *req, unsigned kind)
 {
     if (is_stopping()) return unavailable(req, "Service stopping");
@@ -103,7 +118,8 @@ static esp_err_t text_response(httpd_req_t *req, unsigned kind)
     uint32 length = 0;
     Neo_StatusType result = kind == 0 ? app.page(text, sizeof(text), &length)
                           : kind == 1 ? app.metrics(text, sizeof(text), &length)
-                                      : app.profile(text, sizeof(text), &length);
+                          : kind == 2 ? app.profile(text, sizeof(text), &length)
+                                      : app.network(text, sizeof(text), &length);
     if (result != NEO_OK || length >= sizeof(text)) return httpd_resp_send_500(req);
     if (httpd_resp_set_type(req, kind == 0 ? "text/html" : "application/json") != ESP_OK) return ESP_FAIL;
     return httpd_resp_send(req, text, (ssize_t)length);
@@ -112,6 +128,13 @@ static esp_err_t text_response(httpd_req_t *req, unsigned kind)
 static esp_err_t page_handler(httpd_req_t *req) { return text_response(req, 0); }
 static esp_err_t metrics_handler(httpd_req_t *req) { return text_response(req, 1); }
 static esp_err_t profile_handler(httpd_req_t *req) { return text_response(req, 2); }
+
+/** @brief   TRACE[NEOCAM-SWS-HttpSrv-004], TRACE[SRS_NeoCam_00005]
+ *  @details Handler of GET /api/network: the external network status as JSON.
+ *  @param[in] req Request to answer.
+ *  @return  ESP_OK when the response was sent.
+ */
+static esp_err_t network_handler(httpd_req_t *req) { return text_response(req, 3); }
 
 static const char *skip_space(const char *position, const char *end)
 {
@@ -168,6 +191,228 @@ static esp_err_t select_profile_handler(httpd_req_t *req)
     if (httpd_resp_set_status(req, "202 Accepted") != ESP_OK ||
         httpd_resp_set_type(req, "application/json") != ESP_OK) return ESP_FAIL;
     return httpd_resp_send(req, "{\"accepted\":true}", 17);
+}
+
+/** @brief   TRACE[NEOCAM-SWS-HttpSrv-006], TRACE[SRS_NeoCam_00007]
+ *  @details Clears a buffer that held a passphrase. The volatile access keeps the compiler
+ *           from dropping the clearing of a buffer that is not read afterwards.
+ *  @param[out] memory Buffer to clear.
+ *  @param[in]  length Size of the buffer in bytes.
+ */
+static void wipe(void *memory, size_t length)
+{
+    volatile unsigned char *bytes = memory;
+    while (length-- != 0) *bytes++ = 0;
+}
+
+/** @brief   TRACE[NEOCAM-SWS-HttpSrv-004], TRACE[SRS_NeoCam_00003]
+ *  @details Value of one hexadecimal digit of a \uXXXX escape.
+ *  @param[in] digit Character to convert.
+ *  @return  0 to 15, or -1 when the character is not a hexadecimal digit.
+ */
+static int hex_value(char digit)
+{
+    if (digit >= '0' && digit <= '9') return digit - '0';
+    if (digit >= 'a' && digit <= 'f') return digit - 'a' + 10;
+    if (digit >= 'A' && digit <= 'F') return digit - 'A' + 10;
+    return -1;
+}
+
+/** @brief   TRACE[NEOCAM-SWS-HttpSrv-004], TRACE[SRS_NeoCam_00003]
+ *  @details Reads one JSON string. Network names are UTF-8, so bytes above 0x7F pass
+ *           through and \uXXXX is encoded as UTF-8. Control characters, the escapes that
+ *           produce them and surrogate pairs are refused: they cannot be part of a usable
+ *           name or passphrase.
+ *  @param[in]  at       Position of the opening quote.
+ *  @param[in]  end      End of the request text.
+ *  @param[out] out      Receives the null-terminated value.
+ *  @param[in]  capacity Size of out in bytes, terminator included.
+ *  @return  Position after the closing quote, or NULL when the string is malformed or
+ *           does not fit.
+ */
+static const char *parse_string(const char *at, const char *end, char *out, size_t capacity)
+{
+    if (at == end || *at++ != '"') return NULL;
+    size_t used = 0;
+    while (at < end && *at != '"') {
+        unsigned char value = (unsigned char)*at++;
+        if (value < 0x20U) return NULL;
+        char encoded[3] = {(char)value, 0, 0};
+        size_t size = 1;
+        if (value == '\\') {
+            if (at == end) return NULL;
+            char escape = *at++;
+            if (escape == '"' || escape == '\\' || escape == '/') {
+                encoded[0] = escape;
+            } else if (escape == 'u') {
+                if ((size_t)(end - at) < 4) return NULL;
+                unsigned code = 0;
+                for (unsigned index = 0; index < 4; ++index) {
+                    int digit = hex_value(*at++);
+                    if (digit < 0) return NULL;
+                    code = (code << 4) | (unsigned)digit;
+                }
+                if (code < 0x20U || (code >= 0xD800U && code <= 0xDFFFU)) return NULL;
+                if (code < 0x80U) {
+                    encoded[0] = (char)code;
+                } else if (code < 0x800U) {
+                    encoded[0] = (char)(0xC0U | (code >> 6));
+                    encoded[1] = (char)(0x80U | (code & 0x3FU));
+                    size = 2;
+                } else {
+                    encoded[0] = (char)(0xE0U | (code >> 12));
+                    encoded[1] = (char)(0x80U | ((code >> 6) & 0x3FU));
+                    encoded[2] = (char)(0x80U | (code & 0x3FU));
+                    size = 3;
+                }
+            } else {
+                return NULL;
+            }
+        }
+        if (used + size >= capacity) return NULL;
+        memcpy(out + used, encoded, size);
+        used += size;
+    }
+    if (at == end) return NULL;
+    out[used] = '\0';
+    return at + 1;
+}
+
+/** @brief   TRACE[NEOCAM-SWS-HttpSrv-004], TRACE[SRS_NeoCam_00003]
+ *  @details Accepts exactly {"ssid":"...","password":"..."} in either member order.
+ *           Unknown, repeated or missing members and trailing text are refused.
+ *  @param[in]  text     Request body, not null-terminated.
+ *  @param[in]  length   Number of bytes in the body.
+ *  @param[out] ssid     Receives the network name.
+ *  @param[out] password Receives the passphrase; the caller wipes it after use.
+ *  @return  TRUE when the body is one valid join command.
+ */
+static boolean parse_network(const char *text, size_t length, char ssid[NETWORK_SSID_CAPACITY],
+                             char password[NETWORK_PASSWORD_CAPACITY])
+{
+    const char *end = text + length;
+    const char *at = skip_space(text, end);
+    if (at == end || *at++ != '{') return FALSE;
+    boolean have_ssid = FALSE;
+    boolean have_password = FALSE;
+    for (;;) {
+        char key[12];
+        at = parse_string(skip_space(at, end), end, key, sizeof(key));
+        if (at == NULL) return FALSE;
+        at = skip_space(at, end);
+        if (at == end || *at++ != ':') return FALSE;
+        at = skip_space(at, end);
+        if (strcmp(key, "ssid") == 0 && !have_ssid) {
+            at = parse_string(at, end, ssid, NETWORK_SSID_CAPACITY);
+            have_ssid = TRUE;
+        } else if (strcmp(key, "password") == 0 && !have_password) {
+            at = parse_string(at, end, password, NETWORK_PASSWORD_CAPACITY);
+            have_password = TRUE;
+        } else {
+            return FALSE;
+        }
+        if (at == NULL) return FALSE;
+        at = skip_space(at, end);
+        if (at == end) return FALSE;
+        if (*at == '}') break;
+        if (*at++ != ',') return FALSE;
+    }
+    return have_ssid && have_password && skip_space(at + 1, end) == end;
+}
+
+/** @brief   TRACE[NEOCAM-SWS-HttpSrv-005], TRACE[SRS_NeoCam_00009]
+ *  @details Tells whether the request declares application/json. A page from another site
+ *           can make a browser post text to the camera, but it cannot set this content
+ *           type without a preflight that the camera never answers.
+ *  @param[in] req Request to inspect.
+ *  @return  TRUE for application/json in any letter case, with or without parameters.
+ */
+static boolean json_content(httpd_req_t *req)
+{
+    static const char expected[] = "application/json";
+    char type[48];
+    if (httpd_req_get_hdr_value_str(req, "Content-Type", type, sizeof(type)) != ESP_OK) return FALSE;
+    for (size_t index = 0; index < sizeof(expected) - 1; ++index) {
+        char value = type[index];
+        if (value >= 'A' && value <= 'Z') value = (char)(value - 'A' + 'a');
+        if (value != expected[index]) return FALSE;
+    }
+    char next = type[sizeof(expected) - 1];
+    return next == '\0' || next == ';' || next == ' ';
+}
+
+/** @brief   TRACE[NEOCAM-SWS-HttpSrv-004], TRACE[SRS_NeoCam_00003], TRACE[SRS_NeoCam_00006]
+ *  @details Answers 202 Accepted: the command was taken, and its outcome shows in the
+ *           status of GET /api/network.
+ *  @param[in] req Request to answer.
+ *  @return  ESP_OK when the response was sent.
+ */
+static esp_err_t accepted(httpd_req_t *req)
+{
+    if (httpd_resp_set_status(req, "202 Accepted") != ESP_OK ||
+        httpd_resp_set_type(req, "application/json") != ESP_OK) return ESP_FAIL;
+    return httpd_resp_send(req, "{\"accepted\":true}", 17);
+}
+
+/** @brief   TRACE[NEOCAM-SWS-HttpSrv-004], TRACE[NEOCAM-SWS-HttpSrv-005], TRACE[NEOCAM-SWS-HttpSrv-006],
+ *           TRACE[SRS_NeoCam_00003], TRACE[SRS_NeoCam_00007], TRACE[SRS_NeoCam_00009],
+ *           TRACE[SRS_NeoCam_00010]
+ *  @details Handler of POST /api/network. Answers 415 without application/json, 400 for a
+ *           body that is empty, too long, incomplete or not a join command, 400 when the
+ *           application refuses the name or passphrase, 409 when it is busy, 500 for any
+ *           other failure and 202 on success. The body, the name and the passphrase are
+ *           wiped from the stack before any response is written.
+ *  @param[in] req Request to answer.
+ *  @return  ESP_OK when the response was sent.
+ */
+static esp_err_t join_network_handler(httpd_req_t *req)
+{
+    if (is_stopping()) return unavailable(req, "Service stopping");
+    if (!json_content(req))
+        return httpd_resp_send_custom_err(req, "415 Unsupported Media Type", "Expected application/json");
+    if (req->content_len == 0 || req->content_len > NETWORK_REQUEST_CAPACITY)
+        return httpd_resp_send_custom_err(req, "400 Bad Request", "Expected a small network command");
+    char text[NETWORK_REQUEST_CAPACITY];
+    char ssid[NETWORK_SSID_CAPACITY];
+    char password[NETWORK_PASSWORD_CAPACITY];
+    size_t received = 0;
+    while (received < req->content_len) {
+        int result = httpd_req_recv(req, text + received, req->content_len - received);
+        if (result <= 0) {
+            wipe(text, sizeof(text));
+            return httpd_resp_send_custom_err(req, "400 Bad Request", "Incomplete network command");
+        }
+        received += (size_t)result;
+    }
+    boolean parsed = parse_network(text, received, ssid, password);
+    wipe(text, sizeof(text));
+    Neo_StatusType result = parsed ? app.join_network(ssid, password) : NEO_E_PARAM;
+    /* The passphrase leaves this task's stack before any response is written. */
+    wipe(password, sizeof(password));
+    wipe(ssid, sizeof(ssid));
+    if (!parsed)
+        return httpd_resp_send_custom_err(req, "400 Bad Request",
+                                          "Expected {\"ssid\":\"name\",\"password\":\"passphrase\"}");
+    if (result == NEO_E_PARAM)
+        return httpd_resp_send_custom_err(req, "400 Bad Request", "Network name or passphrase not accepted");
+    if (result == NEO_E_BUSY) return httpd_resp_send_custom_err(req, "409 Conflict", "Network operation busy");
+    if (result != NEO_OK) return httpd_resp_send_500(req);
+    return accepted(req);
+}
+
+/** @brief   TRACE[NEOCAM-SWS-HttpSrv-004], TRACE[SRS_NeoCam_00006]
+ *  @details Handler of DELETE /api/network. Answers 202 on success, 409 when the
+ *           application is busy and 500 for any other failure.
+ *  @param[in] req Request to answer.
+ *  @return  ESP_OK when the response was sent.
+ */
+static esp_err_t forget_network_handler(httpd_req_t *req)
+{
+    if (is_stopping()) return unavailable(req, "Service stopping");
+    Neo_StatusType result = app.forget_network();
+    if (result == NEO_E_BUSY) return httpd_resp_send_custom_err(req, "409 Conflict", "Network operation busy");
+    if (result != NEO_OK) return httpd_resp_send_500(req);
+    return accepted(req);
 }
 
 static boolean release_frame(Neo_BufferTokenType token)
@@ -365,6 +610,12 @@ Neo_StatusType HttpSrv_BackendStop(void)
     return NEO_OK;
 }
 
+/** @brief   TRACE[NEOCAM-SWS-HttpSrv-004], TRACE[SRS_NeoCam_00003], TRACE[SRS_NeoCam_00005],
+ *           TRACE[SRS_NeoCam_00006]
+ *  @details Changed for the external network: registers GET, POST and DELETE on
+ *           /api/network and raises the handler limit of the server to the size of the
+ *           route table. The rest of the contract is documented in HttpSrv_Internal.h.
+ */
 Neo_StatusType HttpSrv_BackendStart(const Neo_HttpPortsType *ports)
 {
     if (state_lock != NULL) return NEO_E_STATE;
@@ -382,7 +633,6 @@ Neo_StatusType HttpSrv_BackendStart(const Neo_HttpPortsType *ports)
     config.send_wait_timeout = HttpSrv_Config.socket_timeout_s;
     config.recv_wait_timeout = HttpSrv_Config.socket_timeout_s;
     config.stack_size = 12288;
-    esp_err_t result = httpd_start(&server, &config);
     const httpd_uri_t routes[] = {
         {.uri = "/", .method = HTTP_GET, .handler = page_handler},
         {.uri = "/capture", .method = HTTP_GET, .handler = capture_handler},
@@ -390,8 +640,14 @@ Neo_StatusType HttpSrv_BackendStart(const Neo_HttpPortsType *ports)
         {.uri = "/stream", .method = HTTP_GET, .handler = stream_handler},
         {.uri = "/photo", .method = HTTP_GET, .handler = photo_handler},
         {.uri = "/api/profile", .method = HTTP_GET, .handler = profile_handler},
-        {.uri = "/api/profile", .method = HTTP_POST, .handler = select_profile_handler}
+        {.uri = "/api/profile", .method = HTTP_POST, .handler = select_profile_handler},
+        {.uri = "/api/network", .method = HTTP_GET, .handler = network_handler},
+        {.uri = "/api/network", .method = HTTP_POST, .handler = join_network_handler},
+        {.uri = "/api/network", .method = HTTP_DELETE, .handler = forget_network_handler}
     };
+    /* The SDK default of eight handlers is smaller than this table. */
+    config.max_uri_handlers = sizeof(routes) / sizeof(routes[0]);
+    esp_err_t result = httpd_start(&server, &config);
     for (uint32 i = 0; result == ESP_OK && i < sizeof(routes) / sizeof(routes[0]); ++i)
         result = httpd_register_uri_handler(server, &routes[i]);
     if (result != ESP_OK) {
