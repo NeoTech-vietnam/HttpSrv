@@ -9,6 +9,7 @@ typedef int esp_err_t;
 #define ESP_FAIL (-1)
 #define HTTP_GET 0
 #define HTTP_POST 1
+#define HTTP_DELETE 2
 #define HTTPD_SOCK_ERR_INVALID (-1)
 #define HTTPD_SOCK_ERR_TIMEOUT (-3)
 #define HTTPD_SOCK_ERR_FAIL (-2)
@@ -21,6 +22,7 @@ typedef struct httpd_req {
     size_t content_len;
     const char *body;
     size_t body_read;
+    const char *content_type;
 } httpd_req_t;
 typedef int (*httpd_send_func_t)(httpd_handle_t, int, const char *, size_t, int);
 typedef esp_err_t (*httpd_uri_func_t)(httpd_req_t *);
@@ -34,6 +36,7 @@ typedef struct {
     unsigned short send_wait_timeout;
     unsigned short recv_wait_timeout;
     unsigned stack_size;
+    unsigned short max_uri_handlers;
 } httpd_config_t;
 #define HTTPD_DEFAULT_CONFIG() ((httpd_config_t){0})
 
@@ -53,6 +56,7 @@ int httpd_req_to_sockfd(httpd_req_t *req);
 esp_err_t httpd_sess_trigger_close(httpd_handle_t handle, int fd);
 esp_err_t httpd_sess_set_send_override(httpd_handle_t handle, int fd, httpd_send_func_t function);
 int httpd_req_recv(httpd_req_t *req, char *buffer, size_t size);
+esp_err_t httpd_req_get_hdr_value_str(httpd_req_t *req, const char *field, char *value, size_t size);
 const char *esp_err_to_name(esp_err_t error);
 
 #endif
