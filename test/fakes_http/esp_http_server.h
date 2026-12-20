@@ -22,7 +22,7 @@ typedef struct httpd_req {
     size_t content_len;
     const char *body;
     size_t body_read;
-    const char *content_type;
+    const char *content_type; /* Content-Type header of the request; NULL when absent. */
 } httpd_req_t;
 typedef int (*httpd_send_func_t)(httpd_handle_t, int, const char *, size_t, int);
 typedef esp_err_t (*httpd_uri_func_t)(httpd_req_t *);
@@ -36,7 +36,7 @@ typedef struct {
     unsigned short send_wait_timeout;
     unsigned short recv_wait_timeout;
     unsigned stack_size;
-    unsigned short max_uri_handlers;
+    unsigned short max_uri_handlers; /* Checked by TC_HttpSrv_NET_009. */
 } httpd_config_t;
 #define HTTPD_DEFAULT_CONFIG() ((httpd_config_t){0})
 

@@ -38,6 +38,9 @@ static uint16 changed_fps;
 static uint32 delayed_frame_us;
 static Neo_StatusType frame_result = NEO_OK, release_result = NEO_OK, text_result = NEO_OK, selection_result = NEO_OK;
 static char last_status[40], last_type[80], last_profile[32], wire[8192];
+/* Stand-ins for TC_HttpSrv_NET_001 to TC_HttpSrv_NET_009: call counters of the three
+ * network ports, the result they return, what the join port received, and the content
+ * type the next request declares. */
 static unsigned join_calls, forget_calls, network_calls;
 static Neo_StatusType network_result = NEO_OK;
 static char last_ssid[33], last_password[64];
@@ -74,7 +77,7 @@ esp_err_t httpd_start(httpd_handle_t *handle, const httpd_config_t *cfg)
 {
     assert(!server && cfg->server_port == HttpSrv_Config.port && cfg->stack_size >= 12288);
     assert(cfg->send_wait_timeout == 2 && cfg->recv_wait_timeout == 2);
-    /* Every route needs a handler slot; the SDK default is eight. */
+    /* TC_HttpSrv_NET_009: every route needs a handler slot; the SDK default is eight. */
     assert(cfg->max_uri_handlers == 10);
     route_count = 0; if (fail_start) return ESP_FAIL;
     *handle = server = routes; return ESP_OK;
@@ -149,6 +152,7 @@ esp_err_t httpd_resp_send(httpd_req_t *req, const char *text, ssize_t length)
 { assert(length >= 0); return send_text(req, text, (size_t)length); }
 esp_err_t httpd_resp_send_chunk(httpd_req_t *req, const char *text, ssize_t length)
 { assert(req->asynchronous && length > 0); return send_text(req, text, (size_t)length); }
+/* Header stand-in for TC_HttpSrv_NET_006: only the content type is ever asked for. */
 esp_err_t httpd_req_get_hdr_value_str(httpd_req_t *req, const char *field, char *value, size_t size)
 {
     assert(strcmp(field, "Content-Type") == 0 && size >= 32);
@@ -219,6 +223,7 @@ static Neo_StatusType release_frame(Neo_BufferTokenType token)
 { assert(token.slot == 0 && token.generation == 7); ++releases; return release_result; }
 static Neo_StatusType select_profile(const char *name)
 { ++profile_calls; snprintf(last_profile, sizeof(last_profile), "%s", name); return selection_result; }
+/* Application port stand-ins for the external network (NEOCAM-SWS-NeoContracts-003). */
 static Neo_StatusType make_network(char *text, uint32 capacity, uint32 *length)
 { ++network_calls; return make_text(text, capacity, length); }
 static Neo_StatusType join_network(const char *ssid, const char *password)
@@ -252,59 +257,89 @@ static void post(const char *body, const char *status)
     assert(request_body("/api/profile", HTTP_POST, body, strlen(body)) == ESP_OK);
     assert(strcmp(last_status, status) == 0);
 }
+/* Posts one join command to /api/network and checks the HTTP status of the answer. */
 static void join(const char *body, const char *status)
 {
     last_status[0] = '\0';
     assert(request_body("/api/network", HTTP_POST, body, strlen(body)) == ESP_OK);
     assert(strcmp(last_status, status) == 0);
 }
+
+/** @brief   Test cases TC_HttpSrv_NET_001 to TC_HttpSrv_NET_008.
+ *  @details Verifies the /api/network routes (NEOCAM-SWS-HttpSrv-004, -005) against
+ *           SRS_NeoCam_00003, -00005, -00006, -00009 and -00010, with the ESP-IDF server
+ *           and the application ports replaced by stand-ins. Each case names the
+ *           requirement it verifies. TC_HttpSrv_NET_009 is in main(), where the server is
+ *           started. NEOCAM-SWS-HttpSrv-006 (wiping the passphrase from the stack) cannot
+ *           be observed from a host test; it is verified by code review.
+ */
 static void test_network(void)
 {
-    /* Status comes from the application port as JSON. */
+    /* TC_HttpSrv_NET_001: GET returns the status text of the application port as JSON.
+     * TRACE[NEOCAM-SWS-HttpSrv-004], TRACE[SRS_NeoCam_00005] */
     assert(request("/api/network") == ESP_OK && network_calls == 1);
     assert(strcmp(last_type, "application/json") == 0);
 
-    join("{\"ssid\":\"Home Network\",\"password\":\"home-passphrase\"}", "202 Accepted");
-    assert(join_calls == 1 && strcmp(last_ssid, "Home Network") == 0);
-    assert(strcmp(last_password, "home-passphrase") == 0);
-    /* Either member order, surrounding space, JSON escapes and UTF-8 names. */
-    join(" { \"password\" : \"a\\\"b\\\\c\\/d-1234\" , \"ssid\" : \"Nh\\u00e0 \\u4e2d \xc3\xa0\" } ", "202 Accepted");
+    /* TC_HttpSrv_NET_002: a join command reaches the application port with the name and
+     * passphrase it carries, in either member order, with surrounding space, JSON escapes
+     * and UTF-8 names.
+     * TRACE[NEOCAM-SWS-HttpSrv-004], TRACE[SRS_NeoCam_00003] */
+    join("{\"ssid\":\"Test Network\",\"password\":\"test-passphrase\"}", "202 Accepted");
+    assert(join_calls == 1 && strcmp(last_ssid, "Test Network") == 0);
+    assert(strcmp(last_password, "test-passphrase") == 0);
+    join(" { \"password\" : \"a\\\"b\\\\c\\/d-1234\" , \"ssid\" : \"Qu\\u00e1n \\u4e2d \xc3\xa0\" } ", "202 Accepted");
     assert(join_calls == 2 && strcmp(last_password, "a\"b\\c/d-1234") == 0);
-    assert(strcmp(last_ssid, "Nh\xc3\xa0 \xe4\xb8\xad \xc3\xa0") == 0);
-    /* The longest name and passphrase the Wi-Fi standard allows are accepted. */
+    assert(strcmp(last_ssid, "Qu\xc3\xa1n \xe4\xb8\xad \xc3\xa0") == 0);
+
+    /* TC_HttpSrv_NET_003: the longest name (32 bytes) and passphrase (63 characters) that
+     * WPA2-Personal allows are accepted.
+     * TRACE[NEOCAM-SWS-HttpSrv-004], TRACE[SRS_NeoCam_00003] */
     char longest[200];
     snprintf(longest, sizeof(longest), "{\"ssid\":\"%.32s\",\"password\":\"%.63s\"}",
              "abcdefghijklmnopqrstuvwxyz0123456789", "0123456789012345678901234567890123456789012345678901234567890123456789");
     join(longest, "202 Accepted");
     assert(strlen(last_ssid) == 32 && strlen(last_password) == 63);
 
-    const char *invalid[] = {"", "{}", "[]", "{\"ssid\":\"Home\"}", "{\"password\":\"home-passphrase\"}",
-        "{\"ssid\":\"Home\",\"password\":12345678}",
-        "{\"ssid\":\"Home\",\"password\":\"home-passphrase\",\"extra\":\"x\"}",
-        "{\"ssid\":\"Home\",\"ssid\":\"Other\",\"password\":\"home-passphrase\"}",
-        "{\"ssid\":\"Home\",\"password\":\"home-passphrase\"}x",
-        "{\"ssid\":\"Home\",\"password\":\"home-passphrase\",}",
-        "{\"ssid\":\"Home\" \"password\":\"home-passphrase\"}",
-        "{\"ssid\":\"Ho\\nme\",\"password\":\"home-passphrase\"}",
-        "{\"ssid\":\"Ho\nme\",\"password\":\"home-passphrase\"}",
-        "{\"ssid\":\"Ho\\u0000me\",\"password\":\"home-passphrase\"}",
-        "{\"ssid\":\"Ho\\ud83d\\ude00\",\"password\":\"home-passphrase\"}",
-        "{\"ssid\":\"Ho\\u00zz\",\"password\":\"home-passphrase\"}",
-        "{\"ssid\":\"Ho\\u00\",\"password\":\"home-passphrase\"}",
-        "{\"ssid\":\"abcdefghijklmnopqrstuvwxyz0123456\",\"password\":\"home-passphrase\"}",
-        "{\"ssid\":\"Home\",\"password\":\"0123456789012345678901234567890123456789012345678901234567890123\"}",
-        "{\"ssid\":\"Home\",\"password\":\"home-passphrase"};
+    /* TC_HttpSrv_NET_004: a body that is not exactly one join command is answered with
+     * 400 and never reaches the application: missing, repeated, unknown or mistyped
+     * members, trailing text, control characters, surrogate pairs, broken escapes, and a
+     * name or passphrase that is too long or not closed.
+     * TRACE[NEOCAM-SWS-HttpSrv-004], TRACE[SRS_NeoCam_00003] */
+    const char *invalid[] = {"", "{}", "[]", "{\"ssid\":\"Test\"}", "{\"password\":\"test-passphrase\"}",
+        "{\"ssid\":\"Test\",\"password\":12345678}",
+        "{\"ssid\":\"Test\",\"password\":\"test-passphrase\",\"extra\":\"x\"}",
+        "{\"ssid\":\"Test\",\"ssid\":\"Other\",\"password\":\"test-passphrase\"}",
+        "{\"ssid\":\"Test\",\"password\":\"test-passphrase\"}x",
+        "{\"ssid\":\"Test\",\"password\":\"test-passphrase\",}",
+        "{\"ssid\":\"Test\" \"password\":\"test-passphrase\"}",
+        "{\"ssid\":\"Te\\nst\",\"password\":\"test-passphrase\"}",
+        "{\"ssid\":\"Te\nst\",\"password\":\"test-passphrase\"}",
+        "{\"ssid\":\"Te\\u0000st\",\"password\":\"test-passphrase\"}",
+        "{\"ssid\":\"Te\\ud83d\\ude00\",\"password\":\"test-passphrase\"}",
+        "{\"ssid\":\"Te\\u00zz\",\"password\":\"test-passphrase\"}",
+        "{\"ssid\":\"Te\\u00\",\"password\":\"test-passphrase\"}",
+        "{\"ssid\":\"abcdefghijklmnopqrstuvwxyz0123456\",\"password\":\"test-passphrase\"}",
+        "{\"ssid\":\"Test\",\"password\":\"0123456789012345678901234567890123456789012345678901234567890123\"}",
+        "{\"ssid\":\"Test\",\"password\":\"test-passphrase"};
     unsigned joined = join_calls;
     for (unsigned i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) join(invalid[i], "400 Bad Request");
     assert(join_calls == joined);
+
+    /* TC_HttpSrv_NET_005: a body above 384 bytes, or one that cannot be received in full,
+     * is answered with 400 and never reaches the application.
+     * TRACE[NEOCAM-SWS-HttpSrv-004], TRACE[SRS_NeoCam_00003] */
     char oversized[385]; memset(oversized, ' ', sizeof(oversized));
     assert(request_body("/api/network", HTTP_POST, oversized, sizeof(oversized)) == ESP_OK);
     assert(strcmp(last_status, "400 Bad Request") == 0 && join_calls == joined);
-    fail_recv = 1; join("{\"ssid\":\"Home\",\"password\":\"home-passphrase\"}", "400 Bad Request"); fail_recv = 0;
+    fail_recv = 1; join("{\"ssid\":\"Test\",\"password\":\"test-passphrase\"}", "400 Bad Request"); fail_recv = 0;
     assert(join_calls == joined);
 
-    /* A browser form or a cross-site script cannot send this content type unasked. */
-    const char *command = "{\"ssid\":\"Home\",\"password\":\"home-passphrase\"}";
+    /* TC_HttpSrv_NET_006: a join command without the application/json content type is
+     * answered with 415 and never reaches the application, because a form or a script of
+     * another website cannot send that content type unasked. Letter case and a charset
+     * parameter are accepted.
+     * TRACE[NEOCAM-SWS-HttpSrv-005], TRACE[SRS_NeoCam_00009] */
+    const char *command = "{\"ssid\":\"Test\",\"password\":\"test-passphrase\"}";
     request_type = NULL; join(command, "415 Unsupported Media Type");
     request_type = "text/plain"; join(command, "415 Unsupported Media Type");
     request_type = "application/jsonp"; join(command, "415 Unsupported Media Type");
@@ -314,11 +349,18 @@ static void test_network(void)
     request_type = "application/json";
     assert(join_calls == joined + 1);
 
-    /* Application results map to client, conflict and server errors. */
+    /* TC_HttpSrv_NET_007: the result of the application decides the answer to a join
+     * command: 400 when it refuses the name or passphrase, 409 when it is busy and 500
+     * when it could not store or apply the network.
+     * TRACE[NEOCAM-SWS-HttpSrv-004], TRACE[SRS_NeoCam_00010] */
     network_result = NEO_E_PARAM; join(command, "400 Bad Request");
     network_result = NEO_E_BUSY; join(command, "409 Conflict");
     unsigned failures = errors;
     network_result = NEO_E_IO; join(command, "500 Internal Server Error"); assert(errors == failures + 1);
+
+    /* TC_HttpSrv_NET_008: DELETE reaches the forget port and answers 202, or 500 and 409
+     * when the application fails or is busy.
+     * TRACE[NEOCAM-SWS-HttpSrv-004], TRACE[SRS_NeoCam_00006] */
     assert(request_body("/api/network", HTTP_DELETE, NULL, 0) == ESP_OK && errors == failures + 2);
     network_result = NEO_E_BUSY;
     assert(request_body("/api/network", HTTP_DELETE, NULL, 0) == ESP_OK && strcmp(last_status, "409 Conflict") == 0);
@@ -357,6 +399,10 @@ int main(void)
 #endif
     assert(HttpSrv_Stop() == NEO_OK && HttpSrv_Start(NULL) == NEO_E_PARAM);
     Neo_HttpPortsType invalid = ports; invalid.stream_next = NULL; assert(HttpSrv_Start(&invalid) == NEO_E_PARAM);
+    /* TC_HttpSrv_NET_009: the server refuses to start without one of the three network
+     * ports, and registers ten routes within a handler limit of ten (see httpd_start).
+     * TRACE[NEOCAM-SWS-HttpSrv-004], TRACE[SRS_NeoCam_00003], TRACE[SRS_NeoCam_00005],
+     * TRACE[SRS_NeoCam_00006] */
     invalid = ports; invalid.network = NULL; assert(HttpSrv_Start(&invalid) == NEO_E_PARAM);
     invalid = ports; invalid.join_network = NULL; assert(HttpSrv_Start(&invalid) == NEO_E_PARAM);
     invalid = ports; invalid.forget_network = NULL; assert(HttpSrv_Start(&invalid) == NEO_E_PARAM);

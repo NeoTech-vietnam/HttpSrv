@@ -31,7 +31,7 @@ Specification of HttpSrv
      - Initial specification of the manifest-selected implementation.
    * - 2026-12-20
      - 1.1
-     - Home network endpoints ``GET``, ``POST`` and ``DELETE /api/network`` (``NEOCAM-SWS-HttpSrv-004`` to ``-006``), allocated from ``SRS_NeoCam_00003``, ``-00005``, ``-00006``, ``-00007`` and ``-00009`` in ``NEOCAM-SRS-HomeNetwork``. The handler table grows from the SDK default of 8 to 10 entries.
+     - External network endpoints ``GET``, ``POST`` and ``DELETE /api/network`` (``NEOCAM-SWS-HttpSrv-004`` to ``-006``), allocated from ``SRS_NeoCam_00003``, ``-00005``, ``-00006``, ``-00007`` and ``-00009`` in ``NEOCAM-SRS-ExternalNetwork``. The handler table grows from the SDK default of 8 to 10 entries. Each new or changed function, type and setting carries a ``TRACE[...]`` comment with its requirement IDs, and each test case has an ID.
 
 .. contents:: Contents
    :local:
@@ -40,7 +40,7 @@ Specification of HttpSrv
 1 Introduction and functional overview
 --------------------------------------
 
-HttpSrv owns ESP-IDF HTTP transport for NeoCam. It attaches application callbacks, registers routes, and runs one asynchronous MJPEG worker and one asynchronous image worker. It also carries the home network setup commands of the dashboard to the application.
+HttpSrv owns ESP-IDF HTTP transport for NeoCam. It attaches application callbacks, registers routes, and runs one asynchronous MJPEG worker and one asynchronous image worker. It also carries the external network setup commands of the dashboard to the application.
 
 2 Acronyms and abbreviations
 ----------------------------
@@ -72,8 +72,8 @@ HttpSrv owns ESP-IDF HTTP transport for NeoCam. It attaches application callback
 * Start and stop belong to the composition owner. Keep callback targets and camera resources alive until stop succeeds.
 * The stream and image workers can run concurrently. A second request for an occupied worker is rejected.
 * The image send deadline begins after the capture callback returns. It does not bound capture or profile restoration time.
-* The server listens on every network interface: the camera's own access point and, once joined, the home network. It has no user authentication. Every device on either network can use every endpoint, including the home network commands.
-* Requests use plain HTTP. A home network passphrase sent to ``POST /api/network`` is protected only by the encryption of the Wi-Fi link it travels on.
+* The server listens on every network interface: the camera's own access point and, once joined, the external network. It has no user authentication. Every device on either network can use every endpoint, including the external network commands.
+* Requests use plain HTTP. An external network passphrase sent to ``POST /api/network`` is protected only by the encryption of the Wi-Fi link it travels on.
 * Join and forget commands run on the HTTP server task and write NVS. They do not use a worker slot.
 
 5 Dependencies and file structure
@@ -121,16 +121,16 @@ HttpSrv owns ESP-IDF HTTP transport for NeoCam. It attaches application callback
      - `test/test_http_srv.c <https://github.com/NeoTech-vietnam/HttpSrv/blob/5d9ac85f3f06d28d01d9f1a64ffc3b30c0f18144/test/test_http_srv.c>`__
 
    * - ``NEOCAM-SWS-HttpSrv-004``
-     - Serve the home network status and accept join and forget commands through the application ports. Allocated from ``SRS_NeoCam_00003``, ``-00005``, ``-00006``.
-     - :ref:`Home network commands <sws-httpsrv-network>`
-     - ``test/test_http_srv.c``
+     - Serve the external network status and accept join and forget commands through the application ports. Allocated from ``SRS_NeoCam_00003``, ``-00005``, ``-00006``.
+     - :ref:`External network commands <sws-httpsrv-network>`
+     - ``test/test_http_srv.c``, cases ``TC_HttpSrv_NET_001`` to ``-005`` and ``-007`` to ``-009``
    * - ``NEOCAM-SWS-HttpSrv-005``
      - Accept a join command only as ``application/json``, so that a page of another website cannot send one from the user's browser. Allocated from ``SRS_NeoCam_00009``.
-     - :ref:`Home network commands <sws-httpsrv-network>`
-     - ``test/test_http_srv.c``
+     - :ref:`External network commands <sws-httpsrv-network>`
+     - ``test/test_http_srv.c``, case ``TC_HttpSrv_NET_006``
    * - ``NEOCAM-SWS-HttpSrv-006``
      - Clear the request body and the parsed name and passphrase from the task stack before any response is written, and never log or echo them. Allocated from ``SRS_NeoCam_00007``.
-     - :ref:`Home network commands <sws-httpsrv-network>`
+     - :ref:`External network commands <sws-httpsrv-network>`
      - Inspection of ``HttpSrv_EspIdf.c``
 
 7 Functional specification
@@ -159,8 +159,8 @@ Stop marks the transport stopping and rejects new worker requests. It waits to t
 
 .. _sws-httpsrv-network:
 
-Home network commands
-~~~~~~~~~~~~~~~~~~~~~
+External network commands
+~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``GET /api/network`` returns the JSON text produced by the ``network`` port.
 
@@ -289,11 +289,11 @@ HTTP endpoints
    * - ``POST /api/profile``
      - Accepts a JSON profile selection and returns HTTP 202 on admission.
    * - ``GET /api/network``
-     - Home network status JSON: ``state`` (``not_configured``, ``connecting``, ``connected``), ``ssid``, ``address`` and ``failure`` (``none``, ``not_found``, ``auth``, ``other``). Never the passphrase.
+     - External network status JSON: ``state`` (``not_configured``, ``connecting``, ``connected``), ``ssid``, ``address`` and ``failure`` (``none``, ``not_found``, ``auth``, ``other``). Never the passphrase.
    * - ``POST /api/network``
      - Accepts ``{"ssid":"name","password":"passphrase"}`` as ``application/json`` and returns HTTP 202 when the camera starts joining. 400, 409, 415 or 500 otherwise.
    * - ``DELETE /api/network``
-     - Forgets the home network and returns HTTP 202.
+     - Forgets the external network and returns HTTP 202.
 
 9 Sequence diagrams
 -------------------
